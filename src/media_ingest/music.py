@@ -34,6 +34,14 @@ MBID_RE = re.compile(
 ASIS_TOKEN = "[asis]"
 SINGLES_TOKEN = "[singles]"
 OUTPUT_TAIL_LINES = 40
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# Lines of `beet -v import` output that explain a decision (candidates and their distances,
+# duplicates, skips, errors). The rest of the verbose log (plugin events etc.) is noise.
+RELEVANT_LINE_RE = re.compile(
+    r"^(Search terms:|Candidate:|Success\. Distance:|Duplicate\.|Skipping|No candidates"
+    r"|found duplicates|default action for duplicates)"
+    r"|error|Error|Traceback|timed out"
+)
 
 
 @dataclass(frozen=True)
@@ -81,10 +89,12 @@ def beets_env(cfg: MusicSettings) -> dict[str, str]:
 def run_beets_import(cfg: MusicSettings, args: list[str]) -> ImportResult:
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "beets", *args],
+            # -v: beets then logs each candidate and its distance, used in REASON.txt
+            [sys.executable, "-m", "beets", "-v", *args],
             env=beets_env(cfg),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,  # one stream: keeps the verbose log and "Skipping." in order
             text=True,
             timeout=cfg.import_timeout,
             check=False,
@@ -94,7 +104,7 @@ def run_beets_import(cfg: MusicSettings, args: list[str]) -> ImportResult:
         if isinstance(out, bytes):
             out = out.decode("utf-8", "replace")
         return ImportResult(-1, f"{out}\nbeets import timed out after {cfg.import_timeout}s")
-    return ImportResult(proc.returncode, proc.stdout + proc.stderr)
+    return ImportResult(proc.returncode, proc.stdout)
 
 
 def run_beet_cli(cfg: MusicSettings, args: list[str]) -> int:
@@ -132,8 +142,11 @@ def trash_leftovers(cfg: MusicSettings, entry: Path) -> None:
     os.utime(dest, None)  # 30-day purge counts from now
 
 
-def _tail(text: str, lines: int = OUTPUT_TAIL_LINES) -> str:
-    return "\n".join(text.strip().splitlines()[-lines:])
+def summarize_output(text: str, lines: int = OUTPUT_TAIL_LINES) -> str:
+    """The decision-relevant part of beets' output, without color codes."""
+    all_lines = ANSI_RE.sub("", text).strip().splitlines()
+    relevant = [line for line in all_lines if RELEVANT_LINE_RE.search(line)]
+    return "\n".join((relevant or all_lines)[-lines:])
 
 
 def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
@@ -171,10 +184,12 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
     else:
         headline = f"beets exited with status {result.returncode}."
     hint = (
+        "Quiet mode only imports a candidate whose distance is below match.strong_rec_thresh "
+        "in the beets config.yaml.\n"
         "Fix: add mbid-<musicbrainz-release-id> or [asis] to the folder name and move it "
         "back to _inbox, or import it interactively with `media-ingest beet import <path>`."
     )
-    reason = f"{headline}\n{hint}\n\n--- beets output (tail) ---\n{_tail(result.output)}"
+    reason = f"{headline}\n{hint}\n\n--- beets output ---\n{summarize_output(result.output)}"
     if entry.exists():
         send_to_review(cfg, entry, reason)
     return True

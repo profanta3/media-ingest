@@ -24,6 +24,14 @@ plugins: >
   musicbrainz chroma fetchart embedart lyrics lastgenre replaygain
   duplicates missing inline fromfilename info
 
+# Required: beets 2.x adds a "data_source" penalty to every candidate whose source differs from
+# the files' own (fresh rips have none) as soon as more than one metadata source plugin is
+# loaded, and chroma counts as one. That added ~0.11 to every album's distance, above
+# strong_rec_thresh, so quiet mode skipped even perfect matches. MusicBrainz is the only real
+# source here (chroma only looks up MusicBrainz IDs), so the penalty is meaningless.
+musicbrainz:
+  data_source_mismatch_penalty: 0.0
+
 item_fields:
   disc_prefix: '("%02i-" % disc) if disctotal > 1 else ""'
 

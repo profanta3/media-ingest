@@ -4,7 +4,13 @@ import pytest
 
 from media_ingest.common import SettleTracker
 from media_ingest.config import MusicSettings
-from media_ingest.music import ImportResult, find_audio_files, import_args, run_once
+from media_ingest.music import (
+    ImportResult,
+    find_audio_files,
+    import_args,
+    run_once,
+    summarize_output,
+)
 
 MBID = "0f2c5c6e-1c34-4b3a-9a37-2a6a3b7c8d9e"
 
@@ -115,3 +121,47 @@ def test_unsettled_entries_are_skipped(cfg):
     importer = FakeImporter(True)
     run_once(cfg, SettleTracker(3600), importer=importer)
     assert importer.calls == []
+
+
+# Shape of real `beet -v import -q` output for an album that was skipped (abridged).
+BEETS_VERBOSE_SKIP = """\
+Loading plugins: chroma, musicbrainz
+Sending event: import_task_start
+Search terms: Die \u00c4rzte - Schrei nach Liebe
+Candidate: Die \u00c4rzte - Schrei nach Liebe (29524535-8810-45ef-a1a7-081f550cfbfe) from MusicBrainz
+Sending event: mb_album_extract
+Success. Distance: 0.14
+Candidate: Die \u00c4rzte - Schrei nach Liebe (8e649027-ec2e-41c5-91af-84cfdd5123bd) from MusicBrainz
+Duplicate.
+\x1b[1;34m/music/_inbox/1993 - Schrei nach Liebe\x1b[39;49;00m \x1b[1;34m(4 items)\x1b[39;49;00m
+Skipping.
+"""
+
+
+def test_summarize_output_keeps_decisions_and_strips_colors():
+    summary = summarize_output(BEETS_VERBOSE_SKIP)
+    assert "\x1b" not in summary
+    assert "Sending event" not in summary and "Loading plugins" not in summary
+    assert summary.splitlines() == [
+        "Search terms: Die \u00c4rzte - Schrei nach Liebe",
+        "Candidate: Die \u00c4rzte - Schrei nach Liebe (29524535-8810-45ef-a1a7-081f550cfbfe) from MusicBrainz",
+        "Success. Distance: 0.14",
+        "Candidate: Die \u00c4rzte - Schrei nach Liebe (8e649027-ec2e-41c5-91af-84cfdd5123bd) from MusicBrainz",
+        "Duplicate.",
+        "Skipping.",
+    ]
+
+
+def test_summarize_output_explains_library_duplicates():
+    output = (
+        "Loading plugins: chroma\nSending event: import_task_created\n/music/_inbox/Bootleg [asis]\n"
+        "found duplicates: [1]\ndefault action for duplicates: s\nSending event: cli_exit\n"
+    )
+    assert summarize_output(output).splitlines() == [
+        "found duplicates: [1]",
+        "default action for duplicates: s",
+    ]
+
+
+def test_summarize_output_falls_back_to_plain_tail():
+    assert summarize_output("\x1b[1msomething unexpected\x1b[0m") == "something unexpected"

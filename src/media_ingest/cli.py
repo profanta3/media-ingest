@@ -16,6 +16,13 @@ def _require_beets() -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    # `beet` hands everything after it to beets unchanged; argparse's REMAINDER would reject
+    # arguments starting with "-" (e.g. `media-ingest beet -v import ...`).
+    if argv[:1] == ["beet"]:
+        _require_beets()
+        sys.exit(music.run_beet_cli(MusicSettings(), argv[1:]))
+
     parser = argparse.ArgumentParser(
         prog="media-ingest",
         description="Inbox sorters for photos (exiftool), movies (Radarr), and music (beets).",
@@ -34,13 +41,13 @@ def main(argv: list[str] | None = None) -> None:
             help="Run a single scan pass and exit (useful for big batches or testing).",
         )
 
-    beet = sub.add_parser(
+    # Only listed for --help; handled before parsing (see above).
+    sub.add_parser(
         "beet",
         help="Run any beets command with the music sorter's beets config "
         "(e.g. `media-ingest beet import /music/_review/<album>`).",
         add_help=False,
     )
-    beet.add_argument("beet_args", nargs=argparse.REMAINDER)
 
     args = parser.parse_args(argv)
     if args.command == "photos":
@@ -50,9 +57,6 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "music":
         _require_beets()
         music.run_service(MusicSettings(), once=args.once)
-    elif args.command == "beet":
-        _require_beets()
-        sys.exit(music.run_beet_cli(MusicSettings(), args.beet_args))
 
 
 if __name__ == "__main__":
