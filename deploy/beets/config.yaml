@@ -1,0 +1,41 @@
+# beets config for music-sorter. Mounted at /config (= BEETSDIR, set by the sorter from
+# MEDIA_INGEST_MUSIC_BEETS_DIR). Paths are container paths. library.db, state, and the
+# import log are written next to this file at runtime.
+
+directory: /music/library
+library: library.db
+
+import:
+  move: yes            # move, not copy; ZFS snapshots are the undo (the sorter also passes -m)
+  write: yes           # write tags into the files
+  incremental: no      # the sorter passes -I anyway
+  quiet_fallback: skip # with -q: weak matches are skipped, not guessed
+  duplicate_action: skip
+  log: /config/import.log
+
+match:
+  strong_rec_thresh: 0.10   # default 0.04; a bit looser for messy rips
+  preferred:
+    countries: ['DE', 'XE', 'US']
+    media: ['Digital Media|File', 'CD']
+    original_year: yes
+
+plugins: >
+  musicbrainz chroma fetchart embedart lyrics lastgenre replaygain
+  duplicates missing inline fromfilename info
+
+item_fields:
+  disc_prefix: '("%02i-" % disc) if disctotal > 1 else ""'
+
+paths:
+  'mb_albumid::^$': Unmatched/%if{$albumartist,$albumartist,_Unknown}/%if{$album,$album,_Unknown}/$track $title
+  comp: Compilations/%if{$original_year,$original_year,$year} - $album%aunique{}/$disc_prefix$track $artist - $title
+  singleton: Singles/$artist/$title
+  default: $albumartist/%if{$original_year,$original_year,$year} - $album%aunique{}/$disc_prefix$track $artist - $title
+
+chroma:     { auto: yes }   # AcoustID fingerprints for files with bad or missing tags
+fetchart:   { auto: yes, sources: [filesystem, coverart, itunes, albumart] }
+embedart:   { auto: yes }   # keep cover.jpg too; Navidrome reads both
+lastgenre:  { auto: yes, canonical: yes, count: 3, separator: '; ' }
+lyrics:     { auto: no }    # keeps imports fast; run `media-ingest beet lyrics` occasionally
+replaygain: { auto: no, backend: ffmpeg }   # run `media-ingest beet replaygain` occasionally

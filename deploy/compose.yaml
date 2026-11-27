@@ -1,0 +1,85 @@
+# media-ingest stack. Loaded by the TrueNAS Custom App via custom-app.yaml (include:).
+# Relative paths resolve against this file's directory (/mnt/tank/apps/media-ingest).
+# ${...} values (paths, image tags; nothing secret) come from .env next to this file.
+# Secrets are never named here: each service loads them from env_file (telegram.env,
+# radarr.env) straight into its container environment. See *.env.example.
+
+name: media-ingest
+
+x-common: &common
+  restart: unless-stopped
+
+x-ingest-env: &ingest-env
+  TZ: ${TZ:-Europe/Berlin}
+
+services:
+  music-sorter:
+    <<: *common
+    image: ${INGEST_IMAGE:?set INGEST_IMAGE in .env}
+    command: ["music"]
+    env_file: [telegram.env]
+    environment:
+      <<: *ingest-env
+      MEDIA_INGEST_MUSIC_INBOX: /music/_inbox
+      MEDIA_INGEST_MUSIC_REVIEW: /music/_review
+      MEDIA_INGEST_MUSIC_TRASH: /music/_trash
+      MEDIA_INGEST_MUSIC_BEETS_DIR: /config
+      MEDIA_INGEST_MUSIC_INTERVAL: "300"
+      MEDIA_INGEST_MUSIC_SETTLE: "300"
+      MEDIA_INGEST_MUSIC_IMPORT_TIMEOUT: "1800"
+      MEDIA_INGEST_MUSIC_DRY_RUN: "false"
+    volumes:
+      - ./beets:/config
+      - ${MEDIA_ROOT:?set MEDIA_ROOT in .env}/music:/music
+
+  radarr:
+    <<: *common
+    image: ${RADARR_IMAGE:?set RADARR_IMAGE in .env}
+    environment:
+      PUID: "568"
+      PGID: "568"
+      TZ: ${TZ:-Europe/Berlin}
+    ports: ["7878:7878"]
+    volumes:
+      - ./radarr:/config
+      - ${MEDIA_ROOT}/movies:/movies
+
+  radarr-inbox:
+    <<: *common
+    image: ${INGEST_IMAGE}
+    command: ["movies"]
+    depends_on: [radarr]
+    env_file: [telegram.env, radarr.env]
+    environment:
+      <<: *ingest-env
+      MEDIA_INGEST_MOVIES_RADARR_URL: http://radarr:7878
+      MEDIA_INGEST_MOVIES_INBOX: /movies/_inbox
+      MEDIA_INGEST_MOVIES_REVIEW: /movies/_review
+      MEDIA_INGEST_MOVIES_ROOT: /movies/library
+      MEDIA_INGEST_MOVIES_QUALITY_PROFILE_ID: "1"
+      MEDIA_INGEST_MOVIES_INTERVAL: "300"
+      MEDIA_INGEST_MOVIES_SETTLE: "600"
+      MEDIA_INGEST_MOVIES_DRY_RUN: "false"
+    volumes:
+      - ${MEDIA_ROOT}/movies:/movies
+
+  photo-sorter:
+    <<: *common
+    image: ${INGEST_IMAGE}
+    command: ["photos"]
+    env_file: [telegram.env]
+    environment:
+      <<: *ingest-env
+      MEDIA_INGEST_PHOTOS_INBOX: /photos/_inbox
+      MEDIA_INGEST_PHOTOS_LIBRARY: /photos/library
+      MEDIA_INGEST_PHOTOS_REVIEW: /photos/_review
+      MEDIA_INGEST_PHOTOS_TRASH: /photos/_trash
+      MEDIA_INGEST_PHOTOS_LOGS: /logs
+      MEDIA_INGEST_PHOTOS_PROCESSED_TREE: PROCESSED
+      MEDIA_INGEST_PHOTOS_MODE: move          # plan = write the CSV report only
+      MEDIA_INGEST_PHOTOS_INTERVAL: "300"
+      MEDIA_INGEST_PHOTOS_SETTLE: "300"
+      MEDIA_INGEST_PHOTOS_ALLOW_MTIME_FALLBACK: "false"
+    volumes:
+      - ./photo-sorter/logs:/logs
+      - ${MEDIA_ROOT}/photos:/photos

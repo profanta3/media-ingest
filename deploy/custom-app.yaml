@@ -1,0 +1,5 @@
+# Paste into TrueNAS: Apps → Discover → Custom App → Install via YAML.
+# TrueNAS 25.10 requires the empty `services` key.
+include:
+  - /mnt/tank/apps/media-ingest/compose.yaml
+services: {}

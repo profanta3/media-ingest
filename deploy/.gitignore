@@ -1,0 +1,14 @@
+# Keeps secrets and runtime state out of git if this directory is ever tracked.
+.env
+telegram.env
+radarr.env
+
+# beets runtime state (written next to config.yaml)
+beets/*
+!beets/config.yaml
+
+# Radarr config contains its database and API key
+radarr/
+
+# photo-sorter CSV logs
+photo-sorter/

@@ -1,0 +1,117 @@
+from pathlib import Path
+
+import pytest
+
+from media_ingest.common import SettleTracker
+from media_ingest.config import MusicSettings
+from media_ingest.music import ImportResult, find_audio_files, import_args, run_once
+
+MBID = "0f2c5c6e-1c34-4b3a-9a37-2a6a3b7c8d9e"
+
+
+@pytest.fixture
+def cfg(tmp_path: Path) -> MusicSettings:
+    for d in ("_inbox", "_review", "_trash"):
+        (tmp_path / d).mkdir()
+    return MusicSettings(
+        inbox=tmp_path / "_inbox",
+        review=tmp_path / "_review",
+        trash=tmp_path / "_trash",
+        beets_dir=tmp_path / "beets",
+        settle=0,
+    )
+
+
+def make_album(inbox: Path, name: str, tracks: int = 2, extras: tuple[str, ...] = ()) -> Path:
+    album = inbox / name
+    album.mkdir()
+    for i in range(1, tracks + 1):
+        (album / f"{i:02d} Track.flac").write_bytes(b"fLaC")
+    for extra in extras:
+        (album / extra).write_text("x")
+    return album
+
+
+class FakeImporter:
+    """Stands in for `beet import`: either moves the audio away or leaves it."""
+
+    def __init__(self, import_audio: bool, returncode: int = 0, output: str = "") -> None:
+        self.import_audio = import_audio
+        self.returncode = returncode
+        self.output = output
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cfg: MusicSettings, args: list[str]) -> ImportResult:
+        self.calls.append(args)
+        if self.import_audio:
+            for f in find_audio_files(Path(args[-1])):
+                f.unlink()
+        return ImportResult(self.returncode, self.output)
+
+
+def test_import_args_plain_and_hints(tmp_path):
+    assert import_args(tmp_path / "Album") == ["import", "-q", "-m", "-I", str(tmp_path / "Album")]
+    assert import_args(tmp_path / f"Album mbid-{MBID}")[4:6] == ["-S", MBID]
+    assert "-A" in import_args(tmp_path / "Bootleg [asis]")
+    singles = import_args(tmp_path / "Misc [SINGLES]")
+    assert "-s" in singles and "-A" not in singles
+
+
+def test_strong_match_trashes_leftovers(cfg):
+    make_album(cfg.inbox, "Artist - Album", extras=("album.cue", "rip.log"))
+    importer = FakeImporter(import_audio=True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+
+    assert len(importer.calls) == 1
+    assert not (cfg.inbox / "Artist - Album").exists()
+    leftovers = cfg.trash / "leftovers" / "Artist - Album"
+    assert sorted(p.name for p in leftovers.iterdir()) == ["album.cue", "rip.log"]
+    assert not any(cfg.review.iterdir())
+
+
+def test_weak_match_goes_to_review_with_output(cfg):
+    make_album(cfg.inbox, "Unknown Album")
+    run_once(cfg, SettleTracker(0), importer=FakeImporter(False, output="Skipping.\n"))
+
+    dest = cfg.review / "Unknown Album"
+    assert len(find_audio_files(dest)) == 2
+    reason = (dest / "REASON.txt").read_text()
+    assert "left 2 of 2 track(s)" in reason
+    assert "Skipping." in reason
+
+
+def test_beets_failure_with_nothing_left_still_reviews(cfg):
+    make_album(cfg.inbox, "Crashed", extras=("cover.jpg",))
+    run_once(cfg, SettleTracker(0), importer=FakeImporter(True, returncode=1, output="Traceback"))
+
+    reason = (cfg.review / "Crashed" / "REASON.txt").read_text()
+    assert "exited with status 1" in reason
+
+
+def test_no_audio_and_loose_files_go_to_review(cfg):
+    (cfg.inbox / "Scans").mkdir()
+    (cfg.inbox / "Scans" / "booklet.pdf").write_text("x")
+    (cfg.inbox / "loose.mp3").write_bytes(b"ID3")
+    importer = FakeImporter(True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+
+    assert importer.calls == []
+    assert "No audio files" in (cfg.review / "Scans" / "REASON.txt").read_text()
+    assert "Loose file" in (cfg.review / "loose.mp3.REASON.txt").read_text()
+
+
+def test_dry_run_touches_nothing(cfg):
+    album = make_album(cfg.inbox, "Album")
+    dry = cfg.model_copy(update={"dry_run": True})
+    importer = FakeImporter(True)
+    run_once(dry, SettleTracker(0), importer=importer)
+
+    assert importer.calls == []
+    assert len(find_audio_files(album)) == 2
+
+
+def test_unsettled_entries_are_skipped(cfg):
+    make_album(cfg.inbox, "Still Copying")
+    importer = FakeImporter(True)
+    run_once(cfg, SettleTracker(3600), importer=importer)
+    assert importer.calls == []
