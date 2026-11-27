@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      - name: Install exiftool (for tests/test_exiftool_integration.py)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libimage-exiftool-perl
       - run: pip install -e ".[dev]"
       - run: ruff check src tests
       - run: pytest -v

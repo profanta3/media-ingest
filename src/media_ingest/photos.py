@@ -18,7 +18,7 @@ from media_ingest.common import (
     sha256_file,
 )
 from media_ingest.config import PhotoSettings
-from media_ingest.dates import pick_date
+from media_ingest.dates import EXIFTOOL_TAGS, pick_date
 
 RAW_EXTS = {
     "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2",
@@ -100,17 +100,11 @@ def collect_settled_files(
 
 def read_exif_batch(paths: list[Path]) -> dict[Path, dict]:
     results: dict[Path, dict] = {}
-    tags = [
-        "-EXIF:DateTimeOriginal",
-        "-EXIF:CreateDate",
-        "-EXIF:OffsetTimeOriginal",
-        "-XMP:DateCreated",
-        "-PNG:CreationTime",
-        "-QuickTime:CreateDate",
-    ]
+    # -G0: keys come back as e.g. "EXIF:DateTimeOriginal", matching EXIFTOOL_TAGS (see dates.py)
+    tags = [f"-{tag}" for tag in EXIFTOOL_TAGS]
     for i in range(0, len(paths), 500):
         chunk = paths[i : i + 500]
-        cmd = ["exiftool", "-j", "-G1", "-api", "QuickTimeUTC", *tags, *[str(p) for p in chunk]]
+        cmd = ["exiftool", "-j", "-G0", "-api", "QuickTimeUTC", *tags, *[str(p) for p in chunk]]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if not proc.stdout.strip():
             continue

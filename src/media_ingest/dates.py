@@ -28,6 +28,20 @@ FILENAME_PATTERNS = [
     ),
 ]
 
+# Metadata date tags in priority order: (tag, use OFFSET_TAG, stored in UTC).
+# These names are both what photos.read_exif_batch requests from exiftool and the JSON keys
+# pick_date looks up. That only lines up with exiftool's `-G0` (family-0 group names):
+# `-G1` would return e.g. "ExifIFD:DateTimeOriginal" and no EXIF date would ever match.
+OFFSET_TAG = "EXIF:OffsetTimeOriginal"
+DATE_TAGS: list[tuple[str, bool, bool]] = [
+    ("EXIF:DateTimeOriginal", True, False),
+    ("EXIF:CreateDate", True, False),
+    ("XMP:DateCreated", False, False),
+    ("PNG:CreationTime", False, False),
+    ("QuickTime:CreateDate", False, True),
+]
+EXIFTOOL_TAGS = [tag for tag, _, _ in DATE_TAGS] + [OFFSET_TAG]
+
 FOLDER_DATE_RE = re.compile(r"^date-(\d{4})-(\d{2})-(\d{2})$")
 
 EXIF_DT_RE = re.compile(
@@ -90,16 +104,10 @@ def pick_date(
     now: dt.datetime | None = None,
 ) -> tuple[dt.datetime | None, str]:
     # 1. Metadata tags (priority order)
-    offset = meta.get("EXIF:OffsetTimeOriginal")
-    tag_order = [
-        ("EXIF:DateTimeOriginal", offset, False),
-        ("EXIF:CreateDate", offset, False),
-        ("XMP:DateCreated", None, False),
-        ("PNG:CreationTime", None, False),
-        ("QuickTime:CreateDate", None, True),
-    ]
-    for key, off, is_utc in tag_order:
+    offset = meta.get(OFFSET_TAG)
+    for key, uses_offset, is_utc in DATE_TAGS:
         if key in meta:
+            off = offset if uses_offset else None
             parsed = parse_exif_datetime(str(meta[key]), tz=tz, offset=off, is_utc_tag=is_utc)
             if parsed and is_valid_dt(parsed, tz=tz, now=now):
                 return parsed, f"meta:{key}"
