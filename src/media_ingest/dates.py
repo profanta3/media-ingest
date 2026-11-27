@@ -77,7 +77,7 @@ def parse_exif_datetime(
         except ValueError:
             pass
     if is_utc_tag:
-        return parsed.replace(tzinfo=dt.timezone.utc).astimezone(tz)
+        return parsed.replace(tzinfo=dt.UTC).astimezone(tz)
     return parsed.replace(tzinfo=tz)
 
 

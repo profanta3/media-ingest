@@ -220,7 +220,9 @@ def run_once(cfg: MovieSettings, client: RadarrClient, tracker: SettleTracker) -
             if not ok:
                 send_to_review(cfg, entry, reason)
                 review_count += 1
-        except Exception as exc:
+        # Any failure (HTTP, unexpected JSON shape, ...) sends the entry to review; otherwise the
+        # same entry would fail again on every polling run.
+        except Exception as exc:  # noqa: BLE001
             send_to_review(cfg, entry, f"Radarr API error: {exc}")
             review_count += 1
 

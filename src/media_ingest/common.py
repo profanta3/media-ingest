@@ -65,9 +65,8 @@ class SettleTracker:
         self._seen_sizes[path] = st.st_size
         if (now - st.st_mtime) < self.settle_seconds:
             return False
-        if prev_size is not None and prev_size != st.st_size:
-            return False
-        return True
+        # Settled only if the size didn't change since the previous run (or this is the first look).
+        return prev_size is None or prev_size == st.st_size
 
     def is_entry_settled(self, entry: Path, now: float | None = None) -> bool:
         now = time.time() if now is None else now
@@ -103,7 +102,7 @@ def run_polling_loop(name: str, interval: int, fn: Callable[[], None], once: boo
     while True:
         try:
             fn()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a long-running service must survive any run error
             print(f"[error] {name} run failed: {exc}")
         if once:
             break
