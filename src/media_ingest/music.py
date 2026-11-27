@@ -59,12 +59,13 @@ def find_audio_files(entry: Path) -> list[Path]:
     return sorted(p for p in entry.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTS)
 
 
-def import_args(entry: Path) -> list[str]:
-    """Build `beet import` arguments, honouring hints in the folder name.
+def import_args(entry: Path, singleton: bool = False) -> list[str]:
+    """Build `beet import` arguments, honouring hints in the folder or file name.
 
-    - `mbid-<release-uuid>`: look up exactly this MusicBrainz release
+    - `mbid-<uuid>`: look up exactly this MusicBrainz release (or recording, for singles)
     - `[asis]`: import with existing tags, no autotagging (lands under `Unmatched/`)
     - `[singles]`: import tracks individually instead of as an album
+    A loose file is always imported as a single (`singleton=True`).
     """
     name = entry.name
     # -q: never prompt; -m: move so success empties the inbox; -I: a re-dropped
@@ -75,7 +76,7 @@ def import_args(entry: Path) -> list[str]:
         args.append("-A")
     elif m := MBID_RE.search(name):
         args += ["-S", m.group(1)]
-    if SINGLES_TOKEN in lowered:
+    if singleton or SINGLES_TOKEN in lowered:
         args.append("-s")
     args.append(str(entry))
     return args
@@ -155,16 +156,8 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
     if not audio:
         send_to_review(cfg, entry, "No audio files found.")
         return True
-    if entry.is_file():
-        send_to_review(
-            cfg,
-            entry,
-            "Loose file directly in _inbox. Put album tracks in a folder, "
-            f"or loose tracks in a folder whose name contains {SINGLES_TOKEN}.",
-        )
-        return True
-
-    args = import_args(entry)
+    # A loose audio file directly in _inbox is a single; folders are albums unless [singles].
+    args = import_args(entry, singleton=entry.is_file())
     if cfg.dry_run:
         print(f"[dry-run] {entry.name}: beet {' '.join(args)}")
         return False
@@ -186,8 +179,9 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
     hint = (
         "Quiet mode only imports a candidate whose distance is below match.strong_rec_thresh "
         "in the beets config.yaml.\n"
-        "Fix: add mbid-<musicbrainz-release-id> or [asis] to the folder name and move it "
-        "back to _inbox, or import it interactively with `media-ingest beet import <path>`."
+        "Fix: add mbid-<musicbrainz-id> (release for albums, recording for singles) or [asis] "
+        "to the folder or file name and move it back to _inbox, or import it interactively "
+        "with `media-ingest beet import <path>` (add -s for a single)."
     )
     reason = f"{headline}\n{hint}\n\n--- beets output ---\n{summarize_output(result.output)}"
     if entry.exists():

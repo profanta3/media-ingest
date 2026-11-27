@@ -61,6 +61,7 @@ def test_import_args_plain_and_hints(tmp_path):
     assert "-A" in import_args(tmp_path / "Bootleg [asis]")
     singles = import_args(tmp_path / "Misc [SINGLES]")
     assert "-s" in singles and "-A" not in singles
+    assert import_args(tmp_path / "a.mp3", singleton=True)[-2:] == ["-s", str(tmp_path / "a.mp3")]
 
 
 def test_strong_match_trashes_leftovers(cfg):
@@ -94,16 +95,36 @@ def test_beets_failure_with_nothing_left_still_reviews(cfg):
     assert "exited with status 1" in reason
 
 
-def test_no_audio_and_loose_files_go_to_review(cfg):
+def test_no_audio_goes_to_review(cfg):
     (cfg.inbox / "Scans").mkdir()
     (cfg.inbox / "Scans" / "booklet.pdf").write_text("x")
-    (cfg.inbox / "loose.mp3").write_bytes(b"ID3")
+    (cfg.inbox / "notes.txt").write_text("x")
     importer = FakeImporter(True)
     run_once(cfg, SettleTracker(0), importer=importer)
 
     assert importer.calls == []
     assert "No audio files" in (cfg.review / "Scans" / "REASON.txt").read_text()
-    assert "Loose file" in (cfg.review / "loose.mp3.REASON.txt").read_text()
+    assert "No audio files" in (cfg.review / "notes.txt.REASON.txt").read_text()
+
+
+def test_loose_audio_file_is_imported_as_single(cfg):
+    single = cfg.inbox / "Alligatoah - Willst du.mp3"
+    single.write_bytes(b"ID3")
+    importer = FakeImporter(True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+
+    assert importer.calls == [["import", "-q", "-m", "-I", "-s", str(single)]]
+    assert not single.exists()
+    assert not any(cfg.review.iterdir())
+
+
+def test_weak_single_goes_to_review_with_reason_next_to_it(cfg):
+    single = cfg.inbox / "Unknown - Track.mp3"
+    single.write_bytes(b"ID3")
+    run_once(cfg, SettleTracker(0), importer=FakeImporter(False, output="Skipping.\n"))
+
+    assert (cfg.review / "Unknown - Track.mp3").exists()
+    assert "Skipping." in (cfg.review / "Unknown - Track.mp3.REASON.txt").read_text()
 
 
 def test_dry_run_touches_nothing(cfg):
