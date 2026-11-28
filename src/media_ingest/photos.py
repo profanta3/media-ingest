@@ -9,8 +9,10 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 from media_ingest.common import (
+    Progress,
     SettleTracker,
     remove_empty_dirs,
     run_polling_loop,
@@ -165,6 +167,71 @@ def move_to_trash(cfg: PhotoSettings, path: Path, sidecars: list[Path]) -> Path:
     return dest
 
 
+def _sort_one(
+    cfg: PhotoSettings, src: Path, sidecars: list[Path], meta: dict, writer: Any
+) -> str:
+    """Sort one file (plus sidecars), log its CSV row, and return the outcome for progress."""
+    ext = src.suffix.lstrip(".").lower()
+
+    if ext in RAW_EXTS:
+        tree, is_raw = "RAW", True
+    elif ext in PROCESSED_EXTS:
+        tree, is_raw = cfg.processed_tree, False
+    elif ext in VIDEO_EXTS:
+        tree, is_raw = "VIDEO", False
+    else:
+        target = move_to_review(cfg, src, sidecars, "unknown-type")
+        writer.writerow(
+            [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(target), "n/a", "review:unknown-type"]
+        )
+        return "review"
+
+    captured, date_source = pick_date(
+        src,
+        inbox=cfg.inbox,
+        meta=meta,
+        tz=cfg.tz,
+        allow_mtime_fallback=cfg.allow_mtime_fallback,
+    )
+    if not captured:
+        target = move_to_review(cfg, src, sidecars, "no-date")
+        writer.writerow(
+            [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(target), "missing", "review:no-date"]
+        )
+        return "review"
+
+    if cfg.mode == "move" and date_source in {"filename", "folder-override"} and tree != "VIDEO":
+        sidecars = write_date_back(src, sidecars, captured, is_raw)
+
+    full_hash = sha256_file(src)
+    date_dir = cfg.library / tree / captured.strftime("%Y/%m/%d")
+    stem_base = captured.strftime("%Y-%m-%d-%H%M%S")
+    target = date_dir / f"{stem_base}-{full_hash[:8]}.{ext}"
+
+    action = "move"
+    if target.exists():
+        if sha256_file(target) == full_hash:
+            trash_dest = move_to_trash(cfg, src, sidecars)
+            writer.writerow(
+                [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(trash_dest), date_source, "duplicate"]
+            )
+            return "duplicate"
+        target = date_dir / f"{stem_base}-{full_hash[:12]}.{ext}"
+
+    if cfg.mode == "move":
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(src, target)
+        for sc in sidecars:
+            os.rename(sc, sidecar_target_name(target, src, sc))
+    else:
+        action = "plan"
+
+    writer.writerow(
+        [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(target), date_source, action]
+    )
+    return "sorted" if action == "move" else "planned"
+
+
 def run_once(cfg: PhotoSettings, tracker: SettleTracker) -> None:
     primaries, sidecar_map = collect_settled_files(cfg.inbox, tracker)
     if not primaries:
@@ -182,68 +249,11 @@ def run_once(cfg: PhotoSettings, tracker: SettleTracker) -> None:
         if write_header:
             writer.writerow(["timestamp", "mode", "source", "target", "date_source", "action"])
 
-        for src in primaries:
-            ext = src.suffix.lstrip(".").lower()
-            sidecars = sidecar_map.get(src, [])
-
-            if ext in RAW_EXTS:
-                tree, is_raw = "RAW", True
-            elif ext in PROCESSED_EXTS:
-                tree, is_raw = cfg.processed_tree, False
-            elif ext in VIDEO_EXTS:
-                tree, is_raw = "VIDEO", False
-            else:
-                target = move_to_review(cfg, src, sidecars, "unknown-type")
-                review_count += 1
-                writer.writerow(
-                    [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(target), "n/a", "review:unknown-type"]
-                )
-                continue
-
-            captured, date_source = pick_date(
-                src,
-                inbox=cfg.inbox,
-                meta=meta_map.get(src, {}),
-                tz=cfg.tz,
-                allow_mtime_fallback=cfg.allow_mtime_fallback,
-            )
-            if not captured:
-                target = move_to_review(cfg, src, sidecars, "no-date")
-                review_count += 1
-                writer.writerow(
-                    [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(target), "missing", "review:no-date"]
-                )
-                continue
-
-            if cfg.mode == "move" and date_source in {"filename", "folder-override"} and tree != "VIDEO":
-                sidecars = write_date_back(src, sidecars, captured, is_raw)
-
-            full_hash = sha256_file(src)
-            date_dir = cfg.library / tree / captured.strftime("%Y/%m/%d")
-            stem_base = captured.strftime("%Y-%m-%d-%H%M%S")
-            target = date_dir / f"{stem_base}-{full_hash[:8]}.{ext}"
-
-            action = "move"
-            if target.exists():
-                if sha256_file(target) == full_hash:
-                    trash_dest = move_to_trash(cfg, src, sidecars)
-                    writer.writerow(
-                        [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(trash_dest), date_source, "duplicate"]
-                    )
-                    continue
-                target = date_dir / f"{stem_base}-{full_hash[:12]}.{ext}"
-
-            if cfg.mode == "move":
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.rename(src, target)
-                for sc in sidecars:
-                    os.rename(sc, sidecar_target_name(target, src, sc))
-            else:
-                action = "plan"
-
-            writer.writerow(
-                [dt.datetime.now(cfg.tz).isoformat(), cfg.mode, str(src), str(target), date_source, action]
-            )
+        with Progress(cfg, "photo-sorter", len(primaries), enabled=cfg.mode == "move") as progress:
+            for src in primaries:
+                outcome = _sort_one(cfg, src, sidecar_map.get(src, []), meta_map.get(src, {}), writer)
+                review_count += outcome == "review"
+                progress.advance(outcome)
 
     if cfg.mode == "move":
         remove_empty_dirs(cfg.inbox)

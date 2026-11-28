@@ -11,6 +11,7 @@ x-common: &common
 
 x-ingest-env: &ingest-env
   TZ: ${TZ:-Europe/Berlin}
+  MEDIA_INGEST_TELEGRAM_PROGRESS: "true"   # one progress message per run, edited while working
 
 services:
   music-sorter:

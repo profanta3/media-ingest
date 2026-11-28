@@ -17,6 +17,7 @@ All settings live in `src/media_ingest/config.py` (pydantic-settings) and are re
 | `TZ` | `Europe/Berlin` |
 | `MEDIA_INGEST_TELEGRAM_BOT_TOKEN` | _(empty = alerts off)_ |
 | `MEDIA_INGEST_TELEGRAM_CHAT_ID` | _(empty = alerts off)_, e.g. `-1001234567890` for a group |
+| `MEDIA_INGEST_TELEGRAM_PROGRESS` | `true`: one message per run with a progress bar, edited while items are processed |
 
 **Music** (`MEDIA_INGEST_MUSIC_…`). Library path, matching, and plugins are set in beets' own `<BEETS_DIR>/config.yaml`.
 

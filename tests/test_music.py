@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 
 from media_ingest.common import SettleTracker
 from media_ingest.config import MusicSettings
@@ -228,3 +229,45 @@ def test_asis_fills_only_missing_tags(tmp_path):
     assert (filled.artist, filled.title) == ("Some Creator", "My Song")
     kept = mediafile.MediaFile(str(tagged))
     assert (kept.artist, kept.title) == ("Real Artist", "Real Title")
+
+
+def test_run_reports_progress_and_review_alert_via_telegram(cfg, monkeypatch):
+    import json
+    import urllib.parse
+
+    from media_ingest import common
+
+    requests = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"ok": True, "result": {"message_id": 7}}).encode()
+
+    def fake_urlopen(req, timeout):
+        params = dict(urllib.parse.parse_qsl(req.data.decode()))
+        requests.append((req.full_url.rsplit("/", 1)[1], params.get("text", "")))
+        return Response()
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", fake_urlopen)
+    tg_cfg = cfg.model_copy(update={"telegram_bot_token": SecretStr("1:x"), "telegram_chat_id": "5"})
+    make_album(cfg.inbox, "A Good Album")
+    make_album(cfg.inbox, "B Unknown Album")
+
+    class OnlyFirstImports(FakeImporter):
+        def __call__(self, cfg, args):
+            self.import_audio = "Good" in args[-1]
+            return super().__call__(cfg, args)
+
+    run_once(tg_cfg, SettleTracker(0), importer=OnlyFirstImports(True))
+
+    methods = [m for m, _ in requests]
+    assert methods[0] == "sendMessage" and "processing 2 item(s)" in requests[0][1]
+    assert methods[-2] == "editMessageText"
+    assert "done, 2 item(s)" in requests[-2][1] and "imported 1 · review 1" in requests[-2][1]
+    assert requests[-1] == ("sendMessage", "music-sorter: 1 item(s) moved to music/_review.")

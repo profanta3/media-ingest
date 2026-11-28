@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from media_ingest.common import SettleTracker, run_polling_loop, send_alert
+from media_ingest.common import Progress, SettleTracker, run_polling_loop, send_alert
 from media_ingest.config import MovieSettings
 
 VIDEO_EXTS = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".wmv"}
@@ -184,47 +184,53 @@ def send_to_review(cfg: MovieSettings, entry: Path, reason: str) -> None:
     reason_file.write_text(f"{reason}\n", encoding="utf-8")
 
 
+def process_entry(cfg: MovieSettings, client: RadarrClient, entry: Path) -> str:
+    """Import one inbox entry; returns the outcome ("imported", "review", or "matched")."""
+    videos = find_main_videos(entry)
+    if len(videos) == 0:
+        send_to_review(cfg, entry, "No video file found.")
+        return "review"
+    if len(videos) > 1:
+        send_to_review(cfg, entry, f"Multiple video files ({len(videos)}) found in one folder.")
+        return "review"
+
+    video = videos[0]
+    movie, info = resolve_movie(client, entry.name, video.name)
+    if not movie:
+        send_to_review(cfg, entry, info)
+        return "review"
+
+    print(f"[match] {entry.name} -> {movie.get('title')} ({movie.get('year')}) [{info}]")
+    if cfg.dry_run:
+        return "matched"
+
+    try:
+        movie_id = ensure_movie_in_radarr(client, cfg, movie)
+        ok, reason = import_entry(client, entry, video, movie_id)
+        if not ok:
+            send_to_review(cfg, entry, reason)
+            return "review"
+    # Any failure (HTTP, unexpected JSON shape, ...) sends the entry to review; otherwise the
+    # same entry would fail again on every polling run.
+    except Exception as exc:  # noqa: BLE001
+        send_to_review(cfg, entry, f"Radarr API error: {exc}")
+        return "review"
+    return "imported"
+
+
 def run_once(cfg: MovieSettings, client: RadarrClient, tracker: SettleTracker) -> None:
     if not cfg.inbox.exists():
         return
+    entries = [
+        e for e in sorted(cfg.inbox.iterdir())
+        if not e.name.startswith(".") and tracker.is_entry_settled(e)
+    ]
     review_count = 0
-
-    for entry in sorted(cfg.inbox.iterdir()):
-        if entry.name.startswith(".") or not tracker.is_entry_settled(entry):
-            continue
-
-        videos = find_main_videos(entry)
-        if len(videos) == 0:
-            send_to_review(cfg, entry, "No video file found.")
-            review_count += 1
-            continue
-        if len(videos) > 1:
-            send_to_review(cfg, entry, f"Multiple video files ({len(videos)}) found in one folder.")
-            review_count += 1
-            continue
-
-        video = videos[0]
-        movie, info = resolve_movie(client, entry.name, video.name)
-        if not movie:
-            send_to_review(cfg, entry, info)
-            review_count += 1
-            continue
-
-        print(f"[match] {entry.name} -> {movie.get('title')} ({movie.get('year')}) [{info}]")
-        if cfg.dry_run:
-            continue
-
-        try:
-            movie_id = ensure_movie_in_radarr(client, cfg, movie)
-            ok, reason = import_entry(client, entry, video, movie_id)
-            if not ok:
-                send_to_review(cfg, entry, reason)
-                review_count += 1
-        # Any failure (HTTP, unexpected JSON shape, ...) sends the entry to review; otherwise the
-        # same entry would fail again on every polling run.
-        except Exception as exc:  # noqa: BLE001
-            send_to_review(cfg, entry, f"Radarr API error: {exc}")
-            review_count += 1
+    with Progress(cfg, "radarr-inbox", len(entries), enabled=not cfg.dry_run) as progress:
+        for entry in entries:
+            outcome = process_entry(cfg, client, entry)
+            review_count += outcome == "review"
+            progress.advance(outcome)
 
     tracker.prune_missing()
     if review_count > 0:

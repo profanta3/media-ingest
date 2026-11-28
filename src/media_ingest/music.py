@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from media_ingest.common import SettleTracker, run_polling_loop, send_alert
+from media_ingest.common import Progress, SettleTracker, run_polling_loop, send_alert
 from media_ingest.config import MusicSettings
 
 AUDIO_EXTS = {
@@ -233,18 +233,23 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
 def run_once(cfg: MusicSettings, tracker: SettleTracker, importer: Importer = run_beets_import) -> None:
     if not cfg.inbox.exists():
         return
+    entries = [
+        e for e in sorted(cfg.inbox.iterdir())
+        if not e.name.startswith(".") and tracker.is_entry_settled(e)
+    ]
     review_count = 0
-    for entry in sorted(cfg.inbox.iterdir()):
-        if entry.name.startswith(".") or not tracker.is_entry_settled(entry):
-            continue
-        try:
-            if process_entry(cfg, entry, importer):
-                review_count += 1
-        except OSError as exc:  # anything else is logged by run_polling_loop
-            print(f"[error] {entry.name}: {exc}")
-            if entry.exists():
-                send_to_review(cfg, entry, f"media-ingest error: {exc}")
-                review_count += 1
+    with Progress(cfg, "music-sorter", len(entries), enabled=not cfg.dry_run) as progress:
+        for entry in entries:
+            try:
+                outcome = "review" if process_entry(cfg, entry, importer) else "imported"
+            except OSError as exc:  # anything else is logged by run_polling_loop
+                print(f"[error] {entry.name}: {exc}")
+                outcome = "error"
+                if entry.exists():
+                    send_to_review(cfg, entry, f"media-ingest error: {exc}")
+                    outcome = "review"
+            review_count += outcome == "review"
+            progress.advance(outcome)
 
     tracker.prune_missing()
     if review_count > 0 and not cfg.dry_run:

@@ -41,6 +41,8 @@ class CommonSettings(BaseSettings):
         default=SecretStr(""), validation_alias=f"{ENV_PREFIX}TELEGRAM_BOT_TOKEN"
     )
     telegram_chat_id: str = Field(default="", validation_alias=f"{ENV_PREFIX}TELEGRAM_CHAT_ID")
+    # One message per run with a progress bar, edited while items are processed.
+    telegram_progress: bool = Field(default=True, validation_alias=f"{ENV_PREFIX}TELEGRAM_PROGRESS")
 
 
 class PhotoSettings(CommonSettings):
