@@ -448,3 +448,16 @@ def test_collection_still_being_copied_is_not_cleaned_up(cfg):
 
     assert [c[-1] for c in importer.calls] == [str(album)]  # the settled album is imported
     assert (collection / "1987 - Bad").is_dir()  # the rest of the collection is left alone
+
+
+def test_failed_leftover_cleanup_says_tracks_were_imported(cfg, monkeypatch):
+    def denied(cfg, entry):
+        raise PermissionError(13, "Permission denied", str(cfg.trash / "leftovers"))
+
+    monkeypatch.setattr(music, "trash_leftovers", denied)
+    make_album(cfg.inbox, "Thriller", extras=("cover.jpg",))
+    run_once(cfg, SettleTracker(0), importer=FakeImporter(True))
+
+    reason = (cfg.review / "Thriller" / "REASON.txt").read_text()
+    assert reason.startswith("All 2 track(s) were imported into the library.")
+    assert "Permission denied" in reason

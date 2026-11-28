@@ -39,6 +39,24 @@ chmod +x "$APP"/scripts/*.sh
 3. Check the stack: `docker compose -f "$APP/compose.yaml" config` shows the fully interpolated result. It includes the values from the env files, so don't paste its output anywhere.
 4. Cron jobs (System → Advanced → Cron Jobs): `$APP/scripts/review-digest.sh` daily at 08:00 and `$APP/scripts/trash-purge.sh` monthly.
 
+## Troubleshooting: "directories missing or not writable"
+
+The sorters create the folders they need inside the media datasets themselves (`_inbox`, `_review`, `_trash`, `_inbox/singles`, …), but they run as `568:568`. If a container stops at startup with
+
+```text
+[fatal] directories missing or not writable for uid 568 / gid 568:
+  /music/_trash: Permission denied
+```
+
+then 568 can't create or write that folder. It was typically created over SMB by your user, or the dataset ACL doesn't give the `media` group (or 568) *Modify*. Check and fix on the host, e.g.:
+
+```sh
+ls -ld /mnt/tank/media/music /mnt/tank/media/music/_trash
+docker exec ix-media-ingest-music-sorter-1 sh -c 'id; touch /music/_trash/x && rm /music/_trash/x && echo writable'
+```
+
+Then fix the ACL as described in the low-level plan, section 1. As a quick fix, run `chown -R 568:568` on the affected folder. Then restart the app.
+
 ## Interactive beets
 
 ```sh

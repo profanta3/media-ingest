@@ -7,12 +7,27 @@ import importlib.util
 import sys
 
 from media_ingest import movies, music, photos
-from media_ingest.config import MovieSettings, MusicSettings, PhotoSettings
+from media_ingest.config import (
+    CommonSettings,
+    DirectoryError,
+    MovieSettings,
+    MusicSettings,
+    PhotoSettings,
+)
 
 
 def _require_beets() -> None:
     if importlib.util.find_spec("beets") is None:
         sys.exit("beets is not installed; install media-ingest with the 'music' extra.")
+
+
+def _prepared(cfg: CommonSettings) -> CommonSettings:
+    """Create/check the service's directories; exit with a clear message if that fails."""
+    try:
+        cfg.ensure_dirs()
+    except DirectoryError as exc:
+        sys.exit(f"[fatal] {exc}\nFix the ownership/ACLs of these paths (see deploy/README.md).")
+    return cfg
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -51,12 +66,12 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     if args.command == "photos":
-        photos.run_service(PhotoSettings(), once=args.once)
+        photos.run_service(_prepared(PhotoSettings()), once=args.once)
     elif args.command == "movies":
-        movies.run_service(MovieSettings(), once=args.once)
+        movies.run_service(_prepared(MovieSettings()), once=args.once)
     elif args.command == "music":
         _require_beets()
-        music.run_service(MusicSettings(), once=args.once)
+        music.run_service(_prepared(MusicSettings()), once=args.once)
 
 
 if __name__ == "__main__":

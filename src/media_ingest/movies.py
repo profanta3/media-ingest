@@ -244,4 +244,10 @@ def run_once(cfg: MovieSettings, client: RadarrClient, tracker: SettleTracker) -
 def run_service(cfg: MovieSettings, once: bool = False) -> None:
     client = RadarrClient(cfg.radarr_url, cfg.radarr_api_key.get_secret_value())
     tracker = SettleTracker(cfg.settle)
-    run_polling_loop("radarr-inbox", cfg.interval, lambda: run_once(cfg, client, tracker), once=once)
+    run_polling_loop(
+        "radarr-inbox",
+        cfg.interval,
+        lambda: run_once(cfg, client, tracker),
+        once=once,
+        prepare=cfg.ensure_dirs,
+    )

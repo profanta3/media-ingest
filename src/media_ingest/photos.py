@@ -267,4 +267,10 @@ def run_once(cfg: PhotoSettings, tracker: SettleTracker) -> None:
 
 def run_service(cfg: PhotoSettings, once: bool = False) -> None:
     tracker = SettleTracker(cfg.settle)
-    run_polling_loop("photo-sorter", cfg.interval, lambda: run_once(cfg, tracker), once=once)
+    run_polling_loop(
+        "photo-sorter",
+        cfg.interval,
+        lambda: run_once(cfg, tracker),
+        once=once,
+        prepare=cfg.ensure_dirs,
+    )

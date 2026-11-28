@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from media_ingest.common import Progress, SettleTracker, run_polling_loop, send_alert
-from media_ingest.config import MusicSettings
+from media_ingest.config import MusicSettings, is_singles_folder_name
 
 AUDIO_EXTS = {
     ".mp3", ".flac", ".m4a", ".aac", ".alac", ".ogg", ".oga", ".opus", ".wav",
@@ -32,10 +32,7 @@ MBID_RE = re.compile(
     r"mbid[-=]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.IGNORECASE
 )
 ASIS_TOKEN = "[asis]"
-SINGLES_TOKEN = "[singles]"
-# Folder names that mean "import each track on its own" without needing the [singles] token
-# (other hints may be added, e.g. "singles [asis]").
-SINGLES_FOLDER_NAMES = {"singles", "single"}
+# Singles folder names (singles, single, ... [singles]): config.is_singles_folder_name
 # yt-dlp's default filename suffix " [<11-char video ID>]"
 YTDLP_ID_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]$")
 # beets' multi-disc folder markers (beets.importer.tasks._MULTIDISC_MARKERS): "CD1", "Disc 2", ...
@@ -58,6 +55,7 @@ class ImportResult:
 
 
 Importer = Callable[[MusicSettings, list[str]], ImportResult]
+
 
 @dataclass(frozen=True)
 class WorkItem:
@@ -92,8 +90,7 @@ def import_args(entry: Path, singleton: bool = False, hint_name: str | None = No
         args.append("-A")
     elif m := MBID_RE.search(name):
         args += ["-S", m.group(1)]
-    bare_name = lowered.replace(ASIS_TOKEN, "").strip()
-    if singleton or SINGLES_TOKEN in lowered or bare_name in SINGLES_FOLDER_NAMES:
+    if singleton or is_singles_folder_name(name):
         args.append("-s")
     args.append(str(entry))
     return args
@@ -104,9 +101,7 @@ def is_singles_folder(entry: Path) -> bool:
 
     Its tracks are imported one by one and the folder itself stays in _inbox.
     """
-    lowered = entry.name.lower()
-    bare_name = lowered.replace(ASIS_TOKEN, "").strip()
-    return entry.is_dir() and (SINGLES_TOKEN in lowered or bare_name in SINGLES_FOLDER_NAMES)
+    return entry.is_dir() and is_singles_folder_name(entry.name)
 
 
 def tags_from_filename(path: Path) -> tuple[str, str]:
@@ -243,8 +238,20 @@ def process_entry(
     result = importer(cfg, args)
     remaining = find_audio_files(entry) if entry.exists() else []
     if not remaining and result.returncode == 0:
-        trash_leftovers(cfg, entry)
         print(f"[import] {label}: imported {len(audio)} track(s)")
+        try:
+            trash_leftovers(cfg, entry)
+        except OSError as exc:
+            # The tracks are in the library; only the cleanup failed. Say so plainly.
+            send_to_review(
+                cfg,
+                entry,
+                f"All {len(audio)} track(s) were imported into the library. Only moving the "
+                f"leftovers (cover, cue, log, ...) to _trash failed: {exc}\n"
+                "Nothing is lost: delete this folder, and check that _trash is writable.",
+                review_dir,
+            )
+            return True
         return False
 
     if entry.exists():
@@ -420,4 +427,10 @@ def run_once(cfg: MusicSettings, tracker: SettleTracker, importer: Importer = ru
 
 def run_service(cfg: MusicSettings, once: bool = False) -> None:
     tracker = SettleTracker(cfg.settle)
-    run_polling_loop("music-sorter", cfg.interval, lambda: run_once(cfg, tracker), once=once)
+    run_polling_loop(
+        "music-sorter",
+        cfg.interval,
+        lambda: run_once(cfg, tracker),
+        once=once,
+        prepare=cfg.ensure_dirs,
+    )

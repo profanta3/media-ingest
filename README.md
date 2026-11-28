@@ -8,6 +8,8 @@ Lightweight Python inbox sorters for self-hosted media libraries, packaged as a 
 
 ## Configuration
 
+Each sorter creates the folders it writes to (inbox, review, trash, …) at startup and before every run, and stops with a clear message listing the paths if one isn't writable.
+
 All settings live in `src/media_ingest/config.py` (pydantic-settings) and are read from environment variables only, with no `.env` file (names are case-insensitive; empty values fall back to defaults). In deployment, compose supplies them: settings inline, secrets via `env_file` (see [deploy/](deploy/)). Variables are namespaced per service, so all three can share one environment. Background: [docs/configuration_refactor.md](docs/configuration_refactor.md).
 
 **Shared**
@@ -31,6 +33,7 @@ All settings live in `src/media_ingest/config.py` (pydantic-settings) and are re
 | `MEDIA_INGEST_MUSIC_SETTLE` | `300` |
 | `MEDIA_INGEST_MUSIC_IMPORT_TIMEOUT` | `1800` (seconds per album) |
 | `MEDIA_INGEST_MUSIC_DRY_RUN` | `false` |
+| `MEDIA_INGEST_MUSIC_INBOX_FOLDERS` | `["singles", "singles [asis]"]` (JSON list): drop folders created inside the inbox; `[]` for none |
 
 **Photos** (`MEDIA_INGEST_PHOTOS_…`)
 

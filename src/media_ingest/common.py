@@ -196,10 +196,20 @@ def remove_empty_dirs(root: Path) -> None:
             pass
 
 
-def run_polling_loop(name: str, interval: int, fn: Callable[[], None], once: bool = False) -> None:
+def run_polling_loop(
+    name: str,
+    interval: int,
+    fn: Callable[[], None],
+    once: bool = False,
+    prepare: Callable[[], None] | None = None,
+) -> None:
+    """Run fn every interval seconds. `prepare` runs before each pass (e.g. ensure_dirs);
+    if it fails, that pass is skipped and logged like any other run error."""
     print(f"[info] Starting {name} (interval={interval}s, once={once})")
     while True:
         try:
+            if prepare is not None:
+                prepare()
             fn()
         except Exception as exc:  # noqa: BLE001 - a long-running service must survive any run error
             print(f"[error] {name} run failed: {exc}")
