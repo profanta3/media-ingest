@@ -1,3 +1,4 @@
+import os
 import time
 from pathlib import Path
 
@@ -367,3 +368,83 @@ def test_recent_empty_subfolder_is_kept(tmp_path):
     assert (root / "being copied").is_dir()
     remove_empty_subfolders(root, settle_seconds=300, now=time.time() + 301)
     assert not (root / "being copied").exists() and root.is_dir()
+
+
+def _tracks(folder: Path, n: int = 2) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(1, n + 1):
+        (folder / f"{i:02d} Track.flac").write_bytes(b"fLaC")
+    return folder
+
+
+def test_album_units(tmp_path):
+    from media_ingest.music import album_units
+
+    album = _tracks(tmp_path / "Thriller")
+    assert album_units(album) == [album]
+
+    multi = tmp_path / "Bad (Deluxe)"
+    _tracks(multi / "CD1"), _tracks(multi / "CD2")
+    assert album_units(multi) == [multi]  # disc folders stay one album
+
+    collection = tmp_path / "Old Collection"
+    a = _tracks(collection / "Michael Jackson" / "1982 - Thriller")
+    b = _tracks(collection / "Die Ärzte" / "1993 - Schrei nach Liebe")
+    m = collection / "Michael Jackson" / "1987 - Bad"
+    _tracks(m / "Disc 1"), _tracks(m / "Disc 2")
+    (collection / "playlist.m3u").write_text("x")
+    assert album_units(collection) == [b, a, m]
+
+    siblings = tmp_path / "Siblings"
+    _tracks(siblings / "Thriller CD1"), _tracks(siblings / "Thriller CD2")
+    assert album_units(siblings) == [siblings]  # beets groups sibling disc folders
+
+    assert album_units(_tracks(tmp_path / "empty-ish", 0)) == []
+
+
+def test_collection_albums_are_imported_one_by_one(cfg, monkeypatch):
+    filled = []
+    monkeypatch.setattr(music, "fill_missing_tags_from_filenames", filled.append)
+    collection = cfg.inbox / "Old Collection"
+    good = _tracks(collection / "Michael Jackson" / "1982 - Thriller")
+    bad = _tracks(collection / "Unknown" / "Weird Album")
+    hinted = _tracks(collection / f"Michael Jackson/1987 - Bad mbid-{MBID}")
+    bootleg = _tracks(collection / "Live [asis]" / "Bootleg")
+    (collection / "playlist.m3u").write_text("x")
+    (good / "cover.jpg").write_bytes(b"jpg")
+
+    class WeirdFails(FakeImporter):
+        def __call__(self, cfg, args):
+            self.import_audio = "Weird" not in args[-1]
+            return super().__call__(cfg, args)
+
+    importer = WeirdFails(True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+
+    by_path = {c[-1]: c for c in importer.calls}
+    assert set(by_path) == {str(good), str(bad), str(hinted), str(bootleg)}  # one run per album
+    assert by_path[str(hinted)][4:6] == ["-S", MBID]
+    assert "-A" in by_path[str(bootleg)] and filled == [bootleg]  # hint from a parent folder
+    assert "-s" not in by_path[str(good)]
+    # the failed album keeps its relative path under _review, with its own REASON.txt
+    reviewed = cfg.review / "Old Collection" / "Unknown" / "Weird Album"
+    assert len(find_audio_files(reviewed)) == 2 and (reviewed / "REASON.txt").exists()
+    # imported album's leftovers and, afterwards, the collection's leftovers go to _trash
+    assert (cfg.trash / "leftovers" / "1982 - Thriller" / "cover.jpg").exists()
+    assert (cfg.trash / "leftovers" / "Old Collection" / "playlist.m3u").exists()
+    assert not collection.exists()
+
+
+def test_collection_still_being_copied_is_not_cleaned_up(cfg):
+    collection = cfg.inbox / "Old Collection"
+    album = _tracks(collection / "1982 - Thriller")
+    old = time.time() - 3600
+    for p in (album, *album.iterdir()):
+        os.utime(p, (old, old))
+    (collection / "1987 - Bad").mkdir()  # just created, files still to come
+
+    importer = FakeImporter(True)
+    run_once(cfg.model_copy(update={"settle": 600}), SettleTracker(600), importer=importer)
+
+    assert [c[-1] for c in importer.calls] == [str(album)]  # the settled album is imported
+    assert (collection / "1987 - Bad").is_dir()  # the rest of the collection is left alone

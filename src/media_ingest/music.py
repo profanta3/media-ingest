@@ -38,6 +38,8 @@ SINGLES_TOKEN = "[singles]"
 SINGLES_FOLDER_NAMES = {"singles", "single"}
 # yt-dlp's default filename suffix " [<11-char video ID>]"
 YTDLP_ID_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]$")
+# beets' multi-disc folder markers (beets.importer.tasks._MULTIDISC_MARKERS): "CD1", "Disc 2", ...
+DISC_DIR_RE = re.compile(r"^.*(?:dis[ck]|cd|cassette|digital\s+media|vinyl)[\W_]*\d", re.IGNORECASE)
 OUTPUT_TAIL_LINES = 40
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Lines of `beet -v import` output that explain a decision (candidates and their distances,
@@ -56,6 +58,14 @@ class ImportResult:
 
 
 Importer = Callable[[MusicSettings, list[str]], ImportResult]
+
+@dataclass(frozen=True)
+class WorkItem:
+    """One import: a top-level entry, a track in a singles folder, or an album in a collection."""
+
+    path: Path
+    singles_folder: Path | None = None  # track inside a permanent singles folder
+    collection: Path | None = None  # album folder nested inside a top-level collection folder
 
 
 def find_audio_files(entry: Path) -> list[Path]:
@@ -205,16 +215,27 @@ def summarize_output(text: str, lines: int = OUTPUT_TAIL_LINES) -> str:
     return "\n".join((relevant or all_lines)[-lines:])
 
 
-def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
-    """Import one inbox entry. Returns True if it ended up in review."""
+def process_entry(
+    cfg: MusicSettings, entry: Path, importer: Importer, nested: bool = False
+) -> bool:
+    """Import one album folder or loose file. Returns True if it ended up in review.
+
+    `nested`: an album inside a collection folder. Hints are then read from its whole path
+    below _inbox (e.g. "Old Collection [asis]/Bootleg"), and on failure it goes to the same
+    relative path under _review.
+    """
+    label = entry.relative_to(cfg.inbox)
+    review_dir = cfg.review / label.parent
     audio = find_audio_files(entry)
     if not audio:
-        send_to_review(cfg, entry, "No audio files found.")
+        send_to_review(cfg, entry, "No audio files found.", review_dir)
         return True
     # A loose audio file directly in _inbox is a single; folders are albums unless [singles].
-    args = import_args(entry, singleton=entry.is_file())
+    singleton = entry.is_file() or (nested and is_singles_folder(entry))
+    hint_name = " ".join(label.parts) if nested else None
+    args = import_args(entry, singleton=singleton, hint_name=hint_name)
     if cfg.dry_run:
-        print(f"[dry-run] {entry.name}: beet {' '.join(args)}")
+        print(f"[dry-run] {label}: beet {' '.join(args)}")
         return False
     if "-A" in args:
         fill_missing_tags_from_filenames(entry)
@@ -223,11 +244,11 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
     remaining = find_audio_files(entry) if entry.exists() else []
     if not remaining and result.returncode == 0:
         trash_leftovers(cfg, entry)
-        print(f"[import] {entry.name}: imported {len(audio)} track(s)")
+        print(f"[import] {label}: imported {len(audio)} track(s)")
         return False
 
     if entry.exists():
-        send_to_review(cfg, entry, failure_reason(len(remaining), len(audio), result))
+        send_to_review(cfg, entry, failure_reason(len(remaining), len(audio), result), review_dir)
     return True
 
 
@@ -299,10 +320,43 @@ def remove_empty_subfolders(folder: Path, settle_seconds: int, now: float | None
             pass
 
 
-def collect_items(cfg: MusicSettings, tracker: SettleTracker) -> list[tuple[Path, Path | None]]:
-    """Settled work items as (path, singles_folder): album folders and loose files as a whole,
-    tracks inside singles folders one by one (a new track doesn't hold back the others)."""
-    items: list[tuple[Path, Path | None]] = []
+def album_units(folder: Path) -> list[Path]:
+    """The album folders in a top-level inbox folder; [folder] if it is an album itself.
+
+    A folder with audio directly in it is an album. So is one whose audio sits in disc
+    folders ("CD1", "Disc 2", ...; beets merges them), and that rule also keeps sibling disc
+    folders ("Thriller CD1", "Thriller CD2") together with their parent. Any other folder is a
+    collection: its subfolders are searched the same way.
+    """
+    children = [c for c in sorted(folder.iterdir()) if not c.name.startswith(".")]
+    if any(c.is_file() and c.suffix.lower() in AUDIO_EXTS for c in children):
+        return [folder]
+    audio_dirs = [c for c in children if c.is_dir() and find_audio_files(c)]
+    if any(DISC_DIR_RE.match(d.name) for d in audio_dirs):
+        return [folder]
+    return [unit for d in audio_dirs for unit in album_units(d)]
+
+
+def tree_is_quiet(folder: Path, settle_seconds: int, now: float | None = None) -> bool:
+    """Nothing in folder (files or directories) changed within settle_seconds."""
+    now = time.time() if now is None else now
+    try:
+        paths = [folder, *folder.rglob("*")]
+        return all(now - p.stat().st_mtime >= settle_seconds for p in paths)
+    except FileNotFoundError:
+        return False
+
+
+def collect_items(cfg: MusicSettings, tracker: SettleTracker) -> tuple[list[WorkItem], set[Path]]:
+    """Settled work items, plus the collection folders to clean up after this run.
+
+    Album folders and loose files are one item each. Tracks in singles folders and albums in
+    collection folders are separate items, so one unsettled part doesn't hold back the rest.
+    A collection's leftovers are only cleaned up if the whole tree was quiet before the run
+    (so a collection that is still being copied in is left alone).
+    """
+    items: list[WorkItem] = []
+    collections: set[Path] = set()
     for entry in sorted(cfg.inbox.iterdir()):
         if entry.name.startswith("."):
             continue
@@ -310,38 +364,50 @@ def collect_items(cfg: MusicSettings, tracker: SettleTracker) -> list[tuple[Path
             for track in find_audio_files(entry):
                 hidden = any(part.startswith(".") for part in track.relative_to(entry).parts)
                 if not hidden and tracker.is_file_settled(track):
-                    items.append((track, entry))
-        elif tracker.is_entry_settled(entry):
-            items.append((entry, None))
-    return items
+                    items.append(WorkItem(track, singles_folder=entry))
+            continue
+        units = album_units(entry) if entry.is_dir() else [entry]
+        if units in ([], [entry]):
+            if tracker.is_entry_settled(entry):
+                items.append(WorkItem(entry))
+            continue
+        if tree_is_quiet(entry, tracker.settle_seconds):
+            collections.add(entry)
+        items += [WorkItem(u, collection=entry) for u in units if tracker.is_entry_settled(u)]
+    return items, collections
 
 
 def run_once(cfg: MusicSettings, tracker: SettleTracker, importer: Importer = run_beets_import) -> None:
     if not cfg.inbox.exists():
         return
-    items = collect_items(cfg, tracker)
+    items, collections = collect_items(cfg, tracker)
     review_count = 0
     with Progress(cfg, "music-sorter", len(items), enabled=not cfg.dry_run) as progress:
-        for entry, singles_folder in items:
+        for item in items:
+            entry = item.path
             try:
-                if singles_folder is not None:
-                    reviewed = process_folder_single(cfg, entry, singles_folder, importer)
+                if item.singles_folder is not None:
+                    reviewed = process_folder_single(cfg, entry, item.singles_folder, importer)
                 else:
-                    reviewed = process_entry(cfg, entry, importer)
+                    reviewed = process_entry(cfg, entry, importer, nested=item.collection is not None)
                 outcome = "review" if reviewed else "imported"
             except OSError as exc:  # anything else is logged by run_polling_loop
                 print(f"[error] {entry.name}: {exc}")
                 outcome = "error"
                 if entry.exists():
-                    review_dir = review_dir_for(cfg, entry) if singles_folder else None
-                    send_to_review(cfg, entry, f"media-ingest error: {exc}", review_dir)
+                    send_to_review(cfg, entry, f"media-ingest error: {exc}", review_dir_for(cfg, entry))
                     outcome = "review"
             review_count += outcome == "review"
             progress.advance(outcome)
 
     if not cfg.dry_run:
-        for folder in {f for _, f in items if f is not None}:
+        for folder in {i.singles_folder for i in items if i.singles_folder is not None}:
             remove_empty_subfolders(folder, cfg.settle)
+        # A collection whose albums are all gone: its leftovers (playlists, scans, empty
+        # folders) go to _trash like an album's.
+        for collection in collections:
+            if collection.exists() and not find_audio_files(collection):
+                trash_leftovers(cfg, collection)
 
     tracker.prune_missing()
     if review_count > 0 and not cfg.dry_run:
