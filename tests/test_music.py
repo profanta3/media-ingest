@@ -271,3 +271,49 @@ def test_run_reports_progress_and_review_alert_via_telegram(cfg, monkeypatch):
     assert methods[-2] == "editMessageText"
     assert "done, 2 item(s)" in requests[-2][1] and "imported 1 · review 1" in requests[-2][1]
     assert requests[-1] == ("sendMessage", "music-sorter: 1 item(s) moved to music/_review.")
+
+
+def test_singles_folder_stays_and_tracks_are_handled_one_by_one(cfg):
+    folder = cfg.inbox / "singles [asis]"
+    folder.mkdir()
+    good = folder / "Some Creator - Good Song.mp3"
+    bad = folder / "Unknown - Bad Song.mp3"
+    for track in (good, bad):
+        track.write_bytes(b"ID3")
+    (folder / "notes.txt").write_text("keep me")
+
+    class OnlyGoodImports(FakeImporter):
+        def __call__(self, cfg, args):
+            self.import_audio = "Good" in args[-1]
+            return super().__call__(cfg, args)
+
+    importer = OnlyGoodImports(True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+
+    # one beets run per track, as an as-is single
+    assert sorted(c[-1] for c in importer.calls) == [str(good), str(bad)]
+    assert all(c[4:6] == ["-A", "-s"] for c in importer.calls)
+    # the folder stays (with its non-audio file); only the failed track moved to review
+    assert folder.is_dir() and not good.exists() and not bad.exists()
+    assert (folder / "notes.txt").read_text() == "keep me"
+    assert (cfg.review / "singles [asis]" / bad.name).exists()
+    assert "left 1 of 1" in (cfg.review / "singles [asis]" / f"{bad.name}.REASON.txt").read_text()
+    assert not (cfg.trash / "leftovers").exists()
+
+
+def test_empty_singles_folder_is_left_alone(cfg):
+    (cfg.inbox / "singles").mkdir()
+    importer = FakeImporter(True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+    assert importer.calls == [] and (cfg.inbox / "singles").is_dir()
+    assert not any(cfg.review.iterdir())
+
+
+def test_mbid_in_file_name_inside_singles_folder(cfg):
+    folder = cfg.inbox / "singles"
+    folder.mkdir()
+    track = folder / f"Artist - Title mbid-{MBID}.mp3"
+    track.write_bytes(b"ID3")
+    importer = FakeImporter(True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+    assert importer.calls[0][4:7] == ["-S", MBID, "-s"]

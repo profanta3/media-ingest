@@ -33,7 +33,8 @@ MBID_RE = re.compile(
 )
 ASIS_TOKEN = "[asis]"
 SINGLES_TOKEN = "[singles]"
-# Folder names that mean "import each track on its own" without needing the [singles] token.
+# Folder names that mean "import each track on its own" without needing the [singles] token
+# (other hints may be added, e.g. "singles [asis]").
 SINGLES_FOLDER_NAMES = {"singles", "single"}
 # yt-dlp's default filename suffix " [<11-char video ID>]"
 YTDLP_ID_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]$")
@@ -63,15 +64,16 @@ def find_audio_files(entry: Path) -> list[Path]:
     return sorted(p for p in entry.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTS)
 
 
-def import_args(entry: Path, singleton: bool = False) -> list[str]:
+def import_args(entry: Path, singleton: bool = False, hint_name: str | None = None) -> list[str]:
     """Build `beet import` arguments, honouring hints in the folder or file name.
 
     - `mbid-<uuid>`: look up exactly this MusicBrainz release (or recording, for singles)
     - `[asis]`: import with existing tags, no autotagging (lands under `Unmatched/`)
     - `[singles]`, or a folder named just `singles`/`single`: import tracks individually
-    A loose file is always imported as a single (`singleton=True`).
+    A loose file is always imported as a single (`singleton=True`). `hint_name` overrides
+    where hints are read from (a track in a singles folder: folder name + file name).
     """
-    name = entry.name
+    name = hint_name if hint_name is not None else entry.name
     # -q: never prompt; -m: move so success empties the inbox; -I: a re-dropped
     # folder with a previously seen path must not be skipped silently.
     args = ["import", "-q", "-m", "-I"]
@@ -85,6 +87,16 @@ def import_args(entry: Path, singleton: bool = False) -> list[str]:
         args.append("-s")
     args.append(str(entry))
     return args
+
+
+def is_singles_folder(entry: Path) -> bool:
+    """A permanent drop folder for single tracks: `singles`, `single`, or `... [singles]`.
+
+    Its tracks are imported one by one and the folder itself stays in _inbox.
+    """
+    lowered = entry.name.lower()
+    bare_name = lowered.replace(ASIS_TOKEN, "").strip()
+    return entry.is_dir() and (SINGLES_TOKEN in lowered or bare_name in SINGLES_FOLDER_NAMES)
 
 
 def tags_from_filename(path: Path) -> tuple[str, str]:
@@ -160,14 +172,18 @@ def _unique_dest(parent: Path, name: str) -> Path:
     return dest
 
 
-def send_to_review(cfg: MusicSettings, entry: Path, reason: str) -> None:
+def send_to_review(
+    cfg: MusicSettings, entry: Path, reason: str, review_dir: Path | None = None
+) -> None:
+    """Move entry into review_dir (default: _review/) with a REASON.txt inside or next to it."""
     print(f"[review] {entry.name}: {reason.splitlines()[0] if reason else ''}")
     if cfg.dry_run:
         return
-    cfg.review.mkdir(parents=True, exist_ok=True)
-    dest = _unique_dest(cfg.review, entry.name)
+    review_dir = review_dir or cfg.review
+    review_dir.mkdir(parents=True, exist_ok=True)
+    dest = _unique_dest(review_dir, entry.name)
     os.rename(entry, dest)
-    reason_file = (dest / "REASON.txt") if dest.is_dir() else (cfg.review / f"{dest.name}.REASON.txt")
+    reason_file = (dest / "REASON.txt") if dest.is_dir() else dest.with_name(f"{dest.name}.REASON.txt")
     reason_file.write_text(f"{reason}\n", encoding="utf-8")
 
 
@@ -210,9 +226,45 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
         print(f"[import] {entry.name}: imported {len(audio)} track(s)")
         return False
 
+    if entry.exists():
+        send_to_review(cfg, entry, failure_reason(len(remaining), len(audio), result))
+    return True
+
+
+def process_folder_single(
+    cfg: MusicSettings, track: Path, folder: Path, importer: Importer
+) -> bool:
+    """Import one track of a singles folder; the folder stays. Returns True if reviewed.
+
+    A track that doesn't import goes to _review/<folder>/<track> (plus <track>.REASON.txt),
+    so after fixing it, it can be moved back into the same folder.
+    """
+    # Hints come from the folder ([asis]) and the file name (mbid-<recording-id>, [asis]).
+    args = import_args(track, singleton=True, hint_name=f"{folder.name} {track.name}")
+    if cfg.dry_run:
+        print(f"[dry-run] {folder.name}/{track.name}: beet {' '.join(args)}")
+        return False
+    if "-A" in args:
+        fill_missing_tags_from_filenames(track)
+
+    result = importer(cfg, args)
+    if not track.exists() and result.returncode == 0:
+        print(f"[import] {folder.name}/{track.name}: imported as single")
+        return False
+    if track.exists():
+        send_to_review(cfg, track, failure_reason(1, 1, result), review_dir_for(cfg, track))
+    return True
+
+
+def review_dir_for(cfg: MusicSettings, track: Path) -> Path:
+    """_review/<same relative folder> for a track inside a singles folder."""
+    return cfg.review / track.parent.relative_to(cfg.inbox)
+
+
+def failure_reason(remaining: int, total: int, result: ImportResult) -> str:
     if remaining:
         headline = (
-            f"beets left {len(remaining)} of {len(audio)} track(s) unimported "
+            f"beets left {remaining} of {total} track(s) unimported "
             "(weak match, duplicate, or error)."
         )
     else:
@@ -224,29 +276,45 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
         "to the folder or file name and move it back to _inbox, or import it interactively "
         "with `media-ingest beet import <path>` (add -s for a single)."
     )
-    reason = f"{headline}\n{hint}\n\n--- beets output ---\n{summarize_output(result.output)}"
-    if entry.exists():
-        send_to_review(cfg, entry, reason)
-    return True
+    return f"{headline}\n{hint}\n\n--- beets output ---\n{summarize_output(result.output)}"
+
+
+def collect_items(cfg: MusicSettings, tracker: SettleTracker) -> list[tuple[Path, Path | None]]:
+    """Settled work items as (path, singles_folder): album folders and loose files as a whole,
+    tracks inside singles folders one by one (a new track doesn't hold back the others)."""
+    items: list[tuple[Path, Path | None]] = []
+    for entry in sorted(cfg.inbox.iterdir()):
+        if entry.name.startswith("."):
+            continue
+        if is_singles_folder(entry):
+            for track in find_audio_files(entry):
+                hidden = any(part.startswith(".") for part in track.relative_to(entry).parts)
+                if not hidden and tracker.is_file_settled(track):
+                    items.append((track, entry))
+        elif tracker.is_entry_settled(entry):
+            items.append((entry, None))
+    return items
 
 
 def run_once(cfg: MusicSettings, tracker: SettleTracker, importer: Importer = run_beets_import) -> None:
     if not cfg.inbox.exists():
         return
-    entries = [
-        e for e in sorted(cfg.inbox.iterdir())
-        if not e.name.startswith(".") and tracker.is_entry_settled(e)
-    ]
+    items = collect_items(cfg, tracker)
     review_count = 0
-    with Progress(cfg, "music-sorter", len(entries), enabled=not cfg.dry_run) as progress:
-        for entry in entries:
+    with Progress(cfg, "music-sorter", len(items), enabled=not cfg.dry_run) as progress:
+        for entry, singles_folder in items:
             try:
-                outcome = "review" if process_entry(cfg, entry, importer) else "imported"
+                if singles_folder is not None:
+                    reviewed = process_folder_single(cfg, entry, singles_folder, importer)
+                else:
+                    reviewed = process_entry(cfg, entry, importer)
+                outcome = "review" if reviewed else "imported"
             except OSError as exc:  # anything else is logged by run_polling_loop
                 print(f"[error] {entry.name}: {exc}")
                 outcome = "error"
                 if entry.exists():
-                    send_to_review(cfg, entry, f"media-ingest error: {exc}")
+                    review_dir = review_dir_for(cfg, entry) if singles_folder else None
+                    send_to_review(cfg, entry, f"media-ingest error: {exc}", review_dir)
                     outcome = "review"
             review_count += outcome == "review"
             progress.advance(outcome)

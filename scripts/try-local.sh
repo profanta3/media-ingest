@@ -97,6 +97,12 @@ echo
 echo "=== Result (under $kind/)"
 (cd "$root" && find . -type f ! -path './_review/*REASON.txt' | sed 's|^\./||' | sort)
 
+if [ -n "$(find "$root/_inbox" -mindepth 1 -type d -print -quit)" ]; then
+  echo
+  echo "=== Folders still in _inbox (singles folders stay)"
+  (cd "$root/_inbox" && find . -mindepth 1 -type d | sed 's|^\./|_inbox/|' | sort)
+fi
+
 # Only review items: an old REASON.txt that came along in an input folder ends up in _trash.
 [ -d "$root/_review" ] && find "$root/_review" -type f -name '*REASON.txt' -print0 | sort -z |
 while IFS= read -r -d '' reason; do
