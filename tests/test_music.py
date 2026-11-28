@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
+from media_ingest import music
 from media_ingest.common import SettleTracker
 from media_ingest.config import MusicSettings
 from media_ingest.music import (
@@ -273,7 +274,10 @@ def test_run_reports_progress_and_review_alert_via_telegram(cfg, monkeypatch):
     assert requests[-1] == ("sendMessage", "music-sorter: 1 item(s) moved to music/_review.")
 
 
-def test_singles_folder_stays_and_tracks_are_handled_one_by_one(cfg):
+def test_singles_folder_stays_and_tracks_are_handled_one_by_one(cfg, monkeypatch):
+    # Tag writing needs beets' mediafile (music extra) and has its own test; record calls here.
+    filled = []
+    monkeypatch.setattr(music, "fill_missing_tags_from_filenames", filled.append)
     folder = cfg.inbox / "singles [asis]"
     folder.mkdir()
     good = folder / "Some Creator - Good Song.mp3"
@@ -290,8 +294,9 @@ def test_singles_folder_stays_and_tracks_are_handled_one_by_one(cfg):
     importer = OnlyGoodImports(True)
     run_once(cfg, SettleTracker(0), importer=importer)
 
-    # one beets run per track, as an as-is single
+    # one beets run per track, as an as-is single, with missing tags filled first
     assert sorted(c[-1] for c in importer.calls) == [str(good), str(bad)]
+    assert sorted(filled) == [good, bad]
     assert all(c[4:6] == ["-A", "-s"] for c in importer.calls)
     # the folder stays (with its non-audio file); only the failed track moved to review
     assert folder.is_dir() and not good.exists() and not bad.exists()
