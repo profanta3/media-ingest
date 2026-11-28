@@ -239,17 +239,19 @@ def process_folder_single(
     A track that doesn't import goes to _review/<folder>/<track> (plus <track>.REASON.txt),
     so after fixing it, it can be moved back into the same folder.
     """
-    # Hints come from the folder ([asis]) and the file name (mbid-<recording-id>, [asis]).
-    args = import_args(track, singleton=True, hint_name=f"{folder.name} {track.name}")
+    # Hints come from the singles folder, any subfolders on the way ([asis]), and the file
+    # name (mbid-<recording-id>, [asis]), e.g. singles/Some Channel [asis]/Artist - Title.mp3.
+    hint_name = " ".join([folder.name, *track.relative_to(folder).parts])
+    args = import_args(track, singleton=True, hint_name=hint_name)
     if cfg.dry_run:
-        print(f"[dry-run] {folder.name}/{track.name}: beet {' '.join(args)}")
+        print(f"[dry-run] {track.relative_to(cfg.inbox)}: beet {' '.join(args)}")
         return False
     if "-A" in args:
         fill_missing_tags_from_filenames(track)
 
     result = importer(cfg, args)
     if not track.exists() and result.returncode == 0:
-        print(f"[import] {folder.name}/{track.name}: imported as single")
+        print(f"[import] {track.relative_to(cfg.inbox)}: imported as single")
         return False
     if track.exists():
         send_to_review(cfg, track, failure_reason(1, 1, result), review_dir_for(cfg, track))
@@ -277,6 +279,24 @@ def failure_reason(remaining: int, total: int, result: ImportResult) -> str:
         "with `media-ingest beet import <path>` (add -s for a single)."
     )
     return f"{headline}\n{hint}\n\n--- beets output ---\n{summarize_output(result.output)}"
+
+
+def remove_empty_subfolders(folder: Path, settle_seconds: int, now: float | None = None) -> None:
+    """Remove empty subfolders of a singles folder (the folder itself always stays).
+
+    Only folders unchanged for settle_seconds are removed, so a tree that is still being
+    copied in (directories are created before their files) isn't pulled out from under it.
+    """
+    now = time.time() if now is None else now
+    for dirpath, _, _ in os.walk(folder, topdown=False):
+        sub = Path(dirpath)
+        if sub == folder:
+            continue
+        try:
+            if now - sub.stat().st_mtime >= settle_seconds:
+                sub.rmdir()  # fails (and is skipped) if not empty
+        except OSError:
+            pass
 
 
 def collect_items(cfg: MusicSettings, tracker: SettleTracker) -> list[tuple[Path, Path | None]]:
@@ -318,6 +338,10 @@ def run_once(cfg: MusicSettings, tracker: SettleTracker, importer: Importer = ru
                     outcome = "review"
             review_count += outcome == "review"
             progress.advance(outcome)
+
+    if not cfg.dry_run:
+        for folder in {f for _, f in items if f is not None}:
+            remove_empty_subfolders(folder, cfg.settle)
 
     tracker.prune_missing()
     if review_count > 0 and not cfg.dry_run:

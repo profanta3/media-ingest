@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -322,3 +323,47 @@ def test_mbid_in_file_name_inside_singles_folder(cfg):
     importer = FakeImporter(True)
     run_once(cfg, SettleTracker(0), importer=importer)
     assert importer.calls[0][4:7] == ["-S", MBID, "-s"]
+
+
+def test_nested_singles_folder(cfg, monkeypatch):
+    filled = []
+    monkeypatch.setattr(music, "fill_missing_tags_from_filenames", filled.append)
+    root = cfg.inbox / "singles"
+    good = root / "Old Collection" / "Lieder A-K" / "Alligatoah - Willst du.mp3"
+    bad = root / "Old Collection" / "Unknown" / "Nobody - Nothing.mp3"
+    channel = root / "Some Channel [asis]" / "Some Creator - My Song.mp3"
+    for track in (good, bad, channel):
+        track.parent.mkdir(parents=True, exist_ok=True)
+        track.write_bytes(b"ID3")
+    (root / "Old Collection" / "Lieder A-K" / "cover.jpg").write_bytes(b"jpg")
+
+    class NobodyFails(FakeImporter):
+        def __call__(self, cfg, args):
+            self.import_audio = "Nobody" not in args[-1]
+            return super().__call__(cfg, args)
+
+    importer = NobodyFails(True)
+    run_once(cfg, SettleTracker(0), importer=importer)
+
+    by_track = {c[-1]: c for c in importer.calls}
+    assert set(by_track) == {str(good), str(bad), str(channel)}
+    assert "-A" in by_track[str(channel)] and "-A" not in by_track[str(good)]  # subfolder hint
+    assert filled == [channel]
+    # failed track keeps its relative path under _review
+    assert (cfg.review / "singles" / "Old Collection" / "Unknown" / bad.name).exists()
+    # emptied subfolders are gone, a folder with a non-audio file and the root stay
+    assert not (root / "Some Channel [asis]").exists()
+    assert not (root / "Old Collection" / "Unknown").exists()
+    assert (root / "Old Collection" / "Lieder A-K" / "cover.jpg").exists()
+    assert root.is_dir()
+
+
+def test_recent_empty_subfolder_is_kept(tmp_path):
+    from media_ingest.music import remove_empty_subfolders
+
+    root = tmp_path / "singles"
+    (root / "being copied").mkdir(parents=True)
+    remove_empty_subfolders(root, settle_seconds=300)
+    assert (root / "being copied").is_dir()
+    remove_empty_subfolders(root, settle_seconds=300, now=time.time() + 301)
+    assert not (root / "being copied").exists() and root.is_dir()
