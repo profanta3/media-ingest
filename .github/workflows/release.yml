@@ -22,7 +22,8 @@ jobs:
           python-version: "3.13"
       - name: Install exiftool (for tests/test_exiftool_integration.py)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libimage-exiftool-perl
-      - run: pip install -e ".[dev]"
+      # music extra: beets/mediafile, so tests that need them run instead of being skipped
+      - run: pip install -e ".[dev,music]"
       - run: ruff check src tests
       - run: pytest -v
 
