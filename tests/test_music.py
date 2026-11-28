@@ -61,6 +61,9 @@ def test_import_args_plain_and_hints(tmp_path):
     assert "-A" in import_args(tmp_path / "Bootleg [asis]")
     singles = import_args(tmp_path / "Misc [SINGLES]")
     assert "-s" in singles and "-A" not in singles
+    for name in ("singles", "Singles", "single"):
+        assert "-s" in import_args(tmp_path / name), name
+    assert "-s" not in import_args(tmp_path / "Best of Singles 1990")  # an album title, not a hint
     assert import_args(tmp_path / "a.mp3", singleton=True)[-2:] == ["-s", str(tmp_path / "a.mp3")]
 
 

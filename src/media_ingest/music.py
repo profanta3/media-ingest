@@ -33,6 +33,8 @@ MBID_RE = re.compile(
 )
 ASIS_TOKEN = "[asis]"
 SINGLES_TOKEN = "[singles]"
+# Folder names that mean "import each track on its own" without needing the [singles] token.
+SINGLES_FOLDER_NAMES = {"singles", "single"}
 OUTPUT_TAIL_LINES = 40
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Lines of `beet -v import` output that explain a decision (candidates and their distances,
@@ -64,7 +66,7 @@ def import_args(entry: Path, singleton: bool = False) -> list[str]:
 
     - `mbid-<uuid>`: look up exactly this MusicBrainz release (or recording, for singles)
     - `[asis]`: import with existing tags, no autotagging (lands under `Unmatched/`)
-    - `[singles]`: import tracks individually instead of as an album
+    - `[singles]`, or a folder named just `singles`/`single`: import tracks individually
     A loose file is always imported as a single (`singleton=True`).
     """
     name = entry.name
@@ -76,7 +78,7 @@ def import_args(entry: Path, singleton: bool = False) -> list[str]:
         args.append("-A")
     elif m := MBID_RE.search(name):
         args += ["-S", m.group(1)]
-    if singleton or SINGLES_TOKEN in lowered:
+    if singleton or SINGLES_TOKEN in lowered or lowered.strip() in SINGLES_FOLDER_NAMES:
         args.append("-s")
     args.append(str(entry))
     return args
