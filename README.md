@@ -70,6 +70,17 @@ ruff check src tests
 pytest -v
 ```
 
+### Trying real files
+
+`scripts/try-local.sh` runs a sorter on copies of real files with the actual Docker image (same exiftool, beets, `fpcalc`, and ffmpeg as on TrueNAS) and `deploy/beets/config.yaml`, then prints where everything ended up, any `REASON.txt`, and the photo CSV log. Inputs are copied into a temporary `_inbox` as given, so a loose file stays loose and a folder keeps its name (`singles/`, `Album [asis]`, ...). Originals are never modified; music runs query MusicBrainz and AcoustID.
+
+```bash
+scripts/try-local.sh "path/to/Artist - Title.mp3"       # loose file → single
+scripts/try-local.sh "path/to/1993 - Album"              # album folder
+scripts/try-local.sh --plan path/to/DSCF0837.RAF         # photos, CSV report only
+scripts/try-local.sh --no-build --keep path/to/singles   # reuse image, keep the temp dir
+```
+
 ## Docker Usage
 
 ```bash
