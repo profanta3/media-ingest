@@ -35,9 +35,11 @@ musicbrainz:
 item_fields:
   disc_prefix: '("%02i-" % disc) if disctotal > 1 else ""'
 
-# First matching rule wins. `singleton` must come before the mb_albumid rule: singles never
-# have an album ID, so they would otherwise all land under Unmatched/.
+# First matching rule wins. The singleton rules must come before the mb_albumid rule: singles
+# never have an album ID, so they would otherwise all land under Unmatched/. Singles without a
+# MusicBrainz recording (imported [asis], e.g. YouTube originals) go to Unmatched/Singles/.
 paths:
+  'singleton:true mb_trackid::^$': Unmatched/Singles/%if{$artist,$artist,_Unknown}/$title
   singleton: Singles/$artist/$title
   'mb_albumid::^$': Unmatched/%if{$albumartist,$albumartist,_Unknown}/%if{$album,$album,_Unknown}/$track $title
   comp: Compilations/%if{$original_year,$original_year,$year} - $album%aunique{}/$disc_prefix$track $artist - $title

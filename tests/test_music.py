@@ -10,6 +10,7 @@ from media_ingest.music import (
     import_args,
     run_once,
     summarize_output,
+    tags_from_filename,
 )
 
 MBID = "0f2c5c6e-1c34-4b3a-9a37-2a6a3b7c8d9e"
@@ -61,7 +62,7 @@ def test_import_args_plain_and_hints(tmp_path):
     assert "-A" in import_args(tmp_path / "Bootleg [asis]")
     singles = import_args(tmp_path / "Misc [SINGLES]")
     assert "-s" in singles and "-A" not in singles
-    for name in ("singles", "Singles", "single"):
+    for name in ("singles", "Singles", "single", "singles [asis]"):
         assert "-s" in import_args(tmp_path / name), name
     assert "-s" not in import_args(tmp_path / "Best of Singles 1990")  # an album title, not a hint
     assert import_args(tmp_path / "a.mp3", singleton=True)[-2:] == ["-s", str(tmp_path / "a.mp3")]
@@ -189,3 +190,41 @@ def test_summarize_output_explains_library_duplicates():
 
 def test_summarize_output_falls_back_to_plain_tail():
     assert summarize_output("\x1b[1msomething unexpected\x1b[0m") == "something unexpected"
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("Alligatoah - Willst du.mp3", ("Alligatoah", "Willst du")),
+        ("Some Creator - My Song [dQw4w9WgXcQ].opus", ("Some Creator", "My Song")),
+        ("Just A Title [dQw4w9WgXcQ].m4a", ("", "Just A Title")),
+        ("Title - .mp3", ("", "Title -")),
+    ],
+)
+def test_tags_from_filename(filename, expected):
+    assert tags_from_filename(Path(filename)) == expected
+
+
+def test_asis_fills_only_missing_tags(tmp_path):
+    mediafile = pytest.importorskip("mediafile")
+    import wave
+
+    from media_ingest.music import fill_missing_tags_from_filenames
+
+    folder = tmp_path / "singles [asis]"
+    folder.mkdir()
+    untagged = folder / "Some Creator - My Song [dQw4w9WgXcQ].wav"
+    tagged = folder / "Wrong - Name.wav"
+    for path in (untagged, tagged):
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(8000), w.writeframes(b"\0\0" * 800)
+    keep = mediafile.MediaFile(str(tagged))
+    keep.artist, keep.title = "Real Artist", "Real Title"
+    keep.save()
+
+    fill_missing_tags_from_filenames(folder)
+
+    filled = mediafile.MediaFile(str(untagged))
+    assert (filled.artist, filled.title) == ("Some Creator", "My Song")
+    kept = mediafile.MediaFile(str(tagged))
+    assert (kept.artist, kept.title) == ("Real Artist", "Real Title")

@@ -35,6 +35,8 @@ ASIS_TOKEN = "[asis]"
 SINGLES_TOKEN = "[singles]"
 # Folder names that mean "import each track on its own" without needing the [singles] token.
 SINGLES_FOLDER_NAMES = {"singles", "single"}
+# yt-dlp's default filename suffix " [<11-char video ID>]"
+YTDLP_ID_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]$")
 OUTPUT_TAIL_LINES = 40
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Lines of `beet -v import` output that explain a decision (candidates and their distances,
@@ -78,10 +80,45 @@ def import_args(entry: Path, singleton: bool = False) -> list[str]:
         args.append("-A")
     elif m := MBID_RE.search(name):
         args += ["-S", m.group(1)]
-    if singleton or SINGLES_TOKEN in lowered or lowered.strip() in SINGLES_FOLDER_NAMES:
+    bare_name = lowered.replace(ASIS_TOKEN, "").strip()
+    if singleton or SINGLES_TOKEN in lowered or bare_name in SINGLES_FOLDER_NAMES:
         args.append("-s")
     args.append(str(entry))
     return args
+
+
+def tags_from_filename(path: Path) -> tuple[str, str]:
+    """(artist, title) guessed from "Artist - Title[ [ytID]].ext"; artist may be empty."""
+    stem = YTDLP_ID_RE.sub("", path.stem).strip()
+    artist, sep, title = stem.partition(" - ")
+    if not sep or not title.strip():
+        return "", stem
+    return artist.strip(), title.strip()
+
+
+def fill_missing_tags_from_filenames(entry: Path) -> None:
+    """Fill empty artist/title tags from the filename before an [asis] import.
+
+    beets' fromfilename plugin only runs while autotagging, which [asis] skips, so untagged
+    files (typical for YouTube downloads) would otherwise import with empty artist/title.
+    Existing tags are never overwritten.
+    """
+    from mediafile import FileTypeError, MediaFile, UnreadableFileError
+
+    for path in find_audio_files(entry):
+        try:
+            media = MediaFile(str(path))
+        except (FileTypeError, UnreadableFileError, OSError):
+            continue  # beets will report it
+        artist, title = tags_from_filename(path)
+        changed = False
+        if not media.title and title:
+            media.title, changed = title, True
+        if not media.artist and artist:
+            media.artist, changed = artist, True
+        if changed:
+            media.save()
+            print(f"[tags] {path.name}: artist={media.artist!r} title={media.title!r}")
 
 
 def beets_env(cfg: MusicSettings) -> dict[str, str]:
@@ -163,6 +200,8 @@ def process_entry(cfg: MusicSettings, entry: Path, importer: Importer) -> bool:
     if cfg.dry_run:
         print(f"[dry-run] {entry.name}: beet {' '.join(args)}")
         return False
+    if "-A" in args:
+        fill_missing_tags_from_filenames(entry)
 
     result = importer(cfg, args)
     remaining = find_audio_files(entry) if entry.exists() else []
