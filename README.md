@@ -85,4 +85,11 @@ In TrueNAS `compose.yaml`, point all three services at the published GHCR image 
 
 ## Publishing to GHCR
 
-Push a semver tag (`git tag v0.1.0 && git push origin v0.1.0`) to trigger `.github/workflows/release.yml`, which runs `ruff` and `pytest` before building and pushing `ghcr.io/<owner>/<repo>:0.1.0`.
+The image is built and pushed only for a semver tag on a commit that is on `main`:
+
+```bash
+git switch main && git pull
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` then runs `ruff` and `pytest` and pushes `ghcr.io/<owner>/<repo>:0.1.0` (plus `0.1` and `sha-<commit>`). A tag on a commit that isn't on `main` fails the run. Pushes to `main` and pull requests only run the tests and build no image.
